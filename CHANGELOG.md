@@ -37,6 +37,9 @@ Public API stability starts at `1.0.0`.
 
 ### Changed
 
+- The Go module path is now `github.com/abuzucom/prolink-go`. The previous path
+  was `go.evanpurkhiser.com/prolink`. Importers must update each import.
+  `README.md` holds the migration steps.
 - `README.md` gained a License section describing the split license.
 - Compliance workflows run on pull requests and use trusted immutable scans.
 - Trusted immutable scans fetch PR objects without checking out PR files.

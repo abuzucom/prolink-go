@@ -100,7 +100,7 @@ active-human consent before running any target.
 
 ## Architecture
 
-Go library. Module `go.evanpurkhiser.com/prolink`. Go 1.13. The library speaks
+Go library. Module `github.com/abuzucom/prolink-go`. Go 1.13. The library speaks
 the Pioneer PRO DJ LINK protocol over UDP broadcast. Port 50000 carries device
 announcements. Port 50002 carries status packets. TCP port 12523 reaches the
 Rekordbox remoteDB server.
