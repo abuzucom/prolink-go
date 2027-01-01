@@ -112,3 +112,8 @@ carries the BSD 3-Clause license in
 [`LICENSE.BSD-3-Clause`](LICENSE.BSD-3-Clause), copyright ABUZUCOM LLC.
 [`docs/template-drift.md`](docs/template-drift.md) records the exact file
 boundary between the two licenses.
+
+## Roadmap
+
+The roadmap lives in GitHub issues. The [task index](https://github.com/abuzucom/prolink-go/issues/10) shows
+which tasks can start now.
