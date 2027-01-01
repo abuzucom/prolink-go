@@ -9,3 +9,9 @@ coverage.out
 # Local environment files.
 .env
 .venv/
+
+# Local zones of the agents gate set. They never belong in commits.
+.gate-staging/
+.comment-drafts/
+.scratch/
+.worktrees/

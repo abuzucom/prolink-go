@@ -16,10 +16,12 @@ except ImportError:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECKER_PATH = REPO_ROOT / "scripts" / "check_compliance_tree.py"
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "immutable-conflict-check.yml"
 WORKFLOW_ROOT = REPO_ROOT / ".github" / "workflows"
-WORKFLOW_PATH = WORKFLOW_ROOT / "immutable-conflict-check.yml"
 SYNTHETIC_SECRET = "ghp_" + ("A" * 36)
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+# A YAML sequence entry: a dash followed by whitespace at the scanned indent.
+SEQUENCE_ENTRY_PATTERN = re.compile(r"-\s")
 SCANNER_REQUEST_TIMEOUT_SECONDS = 60.0
 _SCANNER_WORKER = None
 
@@ -164,7 +166,7 @@ def _step_blocks(content: str) -> list[str]:
             candidate_indent = len(candidate) - len(candidate.lstrip(" "))
             if candidate.strip() and candidate_indent < indent:
                 break
-            if re.match(rf"^ {{{indent}}}-\s+", candidate):
+            if candidate_indent == indent and SEQUENCE_ENTRY_PATTERN.match(candidate, indent):
                 break
             end += 1
         blocks.append("\n".join(lines[index:end]))
@@ -179,8 +181,9 @@ def _run_blocks(content: str) -> list[str]:
         match = re.match(r"^( *)run:\s*(.*)$", line)
         if not match:
             continue
-        indent = len(match.group(1))
-        parts = [] if match.group(2) in ("|", "|-", ">", ">-") else [match.group(2)]
+        leading_spaces, inline_command = match.groups()
+        indent = len(leading_spaces)
+        parts = [] if inline_command in ("|", "|-", ">", ">-") else [inline_command]
         end = index + 1
         while end < len(lines):
             candidate = lines[end]
@@ -220,7 +223,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
         self.assertIn(path, output)
         self.assertIn(term, output.lower())
 
-    def test_docs_secret_survives_a_pr_checker_that_exits_zero(self):
+    def test_docs_secret_survives_pr_checker(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -236,7 +239,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, violating_tree, "docs/security.md", "secret")
 
-    def test_workflow_secret_is_read_from_the_requested_tree(self):
+    def test_workflow_secret_from_tree(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -248,7 +251,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, violating_tree, path, "secret")
 
-    def test_production_env_file_is_read_from_the_requested_tree(self):
+    def test_env_file_from_tree(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -259,7 +262,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, violating_tree, ".env.production", "env")
 
-    def test_symlink_blob_is_read_from_the_requested_tree(self):
+    def test_symlink_blob_from_tree(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -276,7 +279,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, violating_tree, "docs-link", "secret")
 
-    def test_javascript_weak_hash_is_read_from_the_requested_tree(self):
+    def test_js_weak_hash_from_tree(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -299,7 +302,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, violating_tree, "encoded.txt", "secret")
 
-    def test_symlink_named_dockerfile_is_not_parsed_as_dockerfile(self):
+    def test_dockerfile_symlink_not_parsed(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -316,7 +319,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
             result = _scan_tree_process(repo, tree)
             self.assertEqual(result.returncode, 0, _scan_output(result))
 
-    def test_unsafe_pull_request_target_command_is_rejected(self):
+    def test_unsafe_target_command_rejected(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -332,7 +335,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, tree, path, "pull_request_target")
 
-    def test_unpinned_action_in_yaml_workflow_is_rejected(self):
+    def test_unpinned_action_rejected(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -348,50 +351,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
 
             self._assert_detected(repo, tree, path, "commit sha")
 
-    def test_current_privileged_workflow_policy_passes(self):
-        with RetryingTemporaryDirectory() as temporary:
-            repo = Path(temporary)
-            _initialize_repo(repo)
-            _write_file(
-                repo, ".github/workflows/immutable.yml",
-                WORKFLOW_PATH.read_text(encoding="utf-8"),
-            )
-            tree = _commit_all(repo, "test: add trusted workflow")
-
-            result = _scan_tree(repo, tree)
-            self.assertEqual(result.returncode, 0, _scan_output(result))
-
-    def test_privileged_checkout_cannot_redirect_trusted_base(self):
-        with RetryingTemporaryDirectory() as temporary:
-            repo = Path(temporary)
-            _initialize_repo(repo)
-            content = WORKFLOW_PATH.read_text(encoding="utf-8").replace(
-                "repository: ${{ env.PR_BASE_REPOSITORY }}",
-                "repository: ${{ env.PR_HEAD_REPOSITORY }}",
-                1,
-            )
-            path = ".github/workflows/immutable.yml"
-            _write_file(repo, path, content)
-            tree = _commit_all(repo, "test: redirect trusted checkout")
-
-            self._assert_detected(repo, tree, path, "job schema")
-
-    def test_privileged_scan_cannot_continue_on_error(self):
-        with RetryingTemporaryDirectory() as temporary:
-            repo = Path(temporary)
-            _initialize_repo(repo)
-            content = WORKFLOW_PATH.read_text(encoding="utf-8").replace(
-                "      - name: Scan immutable pull request objects",
-                "      - continue-on-error: true\n"
-                "        name: Scan immutable pull request objects",
-            )
-            path = ".github/workflows/immutable.yml"
-            _write_file(repo, path, content)
-            tree = _commit_all(repo, "test: weaken trusted scan")
-
-            self._assert_detected(repo, tree, path, "job schema")
-
-    def test_branch_and_pr_author_are_checked_without_base(self):
+    def test_branch_author_checked_without_base(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -408,7 +368,7 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
             self.assertEqual(author_result.returncode, 1)
             self.assertIn("banned-agent", _scan_output(author_result))
 
-    def test_commit_metadata_is_checked_from_the_requested_range(self):
+    def test_commit_metadata_from_range(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -432,7 +392,50 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1, _scan_output(result))
             self.assertIn("banned-agent co-author", _scan_output(result))
 
-    def test_critical_checker_path_cannot_be_a_symlink(self):
+    def test_current_privileged_workflow_policy_passes(self):
+        with RetryingTemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            _initialize_repo(repo)
+            _write_file(
+                repo, ".github/workflows/immutable.yml",
+                WORKFLOW_PATH.read_text(encoding="utf-8"),
+            )
+            tree = _commit_all(repo, "test: add trusted workflow")
+
+            result = _scan_tree(repo, tree)
+            self.assertEqual(result.returncode, 0, _scan_output(result))
+
+    def test_checkout_cannot_redirect_base(self):
+        with RetryingTemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            _initialize_repo(repo)
+            content = WORKFLOW_PATH.read_text(encoding="utf-8").replace(
+                "repository: ${{ env.PR_BASE_REPOSITORY }}",
+                "repository: ${{ env.PR_HEAD_REPOSITORY }}",
+                1,
+            )
+            path = ".github/workflows/immutable.yml"
+            _write_file(repo, path, content)
+            tree = _commit_all(repo, "test: redirect trusted checkout")
+
+            self._assert_detected(repo, tree, path, "job schema")
+
+    def test_scan_no_continue_on_error(self):
+        with RetryingTemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            _initialize_repo(repo)
+            content = WORKFLOW_PATH.read_text(encoding="utf-8").replace(
+                "      - name: Scan immutable pull request objects",
+                "      - continue-on-error: true\n"
+                "        name: Scan immutable pull request objects",
+            )
+            path = ".github/workflows/immutable.yml"
+            _write_file(repo, path, content)
+            tree = _commit_all(repo, "test: weaken trusted scan")
+
+            self._assert_detected(repo, tree, path, "job schema")
+
+    def test_checker_path_not_symlink(self):
         with RetryingTemporaryDirectory() as temporary:
             repo = Path(temporary)
             _initialize_repo(repo)
@@ -465,15 +468,70 @@ class ImmutableComplianceScannerTest(unittest.TestCase):
             self._assert_detected(repo, tree, path, "commit sha")
 
 
-class WorkflowPinningTest(unittest.TestCase):
-    """Every external action reference pins a full commit SHA."""
+class ImmutableWorkflowTest(unittest.TestCase):
+    """The privileged workflow executes only pinned trusted immutable checks."""
 
-    def test_external_actions_are_pinned_to_full_commit_shas(self):
+    @classmethod
+    def setUpClass(cls):
+        cls.content = WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    def test_target_trigger_read_only(self):
+        self.assertEqual(_workflow_events(self.content), {"pull_request_target"})
+        permission_blocks = _indented_blocks(self.content, "permissions")
+        self.assertTrue(permission_blocks)
+        for block in permission_blocks:
+            with self.subTest(block=block):
+                body = "\n".join(block.splitlines()[1:])
+                entries = re.findall(
+                    r"^\s+([a-z-]+):\s*([^#\n]+)", body, re.MULTILINE)
+                parsed = {key: _parse_scalar(value) for key, value in entries}
+                self.assertEqual(parsed, {"contents": "read"})
+
+    def test_no_pr_working_directory(self):
+        self.assertNotRegex(self.content, r"(?m)^\s*working-directory:")
+
+    def test_security_commands_trusted(self):
+        self.assertIn(
+            "TRUSTED_CHECKER: trusted-base/scripts/check_compliance_tree.py",
+            self.content,
+        )
+        commands = [
+            command
+            for command in _run_blocks(self.content)
+            if "check_" in command or "TRUSTED_CHECKER" in command
+        ]
+        self.assertTrue(commands)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(
+                    "trusted-base/scripts/" in command or '"$TRUSTED_CHECKER"' in command,
+                    command,
+                )
+                self.assertRegex(command, r"--repo\s+[\"']?\$PR_REPO[\"']?")
+                self.assertRegex(command, r"--tree\s+[\"']?\$PR_HEAD_SHA[\"']?")
+
+    def test_no_pr_script_executed(self):
+        self.assertNotIn("pr-head/scripts/", self.content)
+        self.assertNotRegex(self.content, r"(?m)python\s+(?:\.\./)?scripts/")
+        for command in _run_blocks(self.content):
+            if "python " not in command:
+                continue
+            with self.subTest(command=command):
+                self.assertTrue(
+                    "trusted-base/scripts/" in command
+                    or '"$TRUSTED_CHECKER"' in command
+                    or command == (
+                        "python -m pip install --requirement "
+                        "trusted-base/requirements-checkers.txt --only-binary :all:"
+                    ),
+                    command,
+                )
+
+    def test_actions_pinned(self):
         paths = [
             *WORKFLOW_ROOT.glob("*.yml"),
             *WORKFLOW_ROOT.glob("*.yaml"),
         ]
-        self.assertTrue(paths)
         for path in paths:
             content = path.read_text(encoding="utf-8")
             references = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", content)
@@ -486,6 +544,15 @@ class WorkflowPinningTest(unittest.TestCase):
                     self.assertIn("@", reference)
                     revision = reference.rsplit("@", 1)[1]
                     self.assertRegex(revision, rf"^{FULL_SHA.pattern}$")
+
+    def test_checkout_credentials_not_persisted(self):
+        checkout_steps = [
+            block for block in _step_blocks(self.content) if "uses: actions/checkout@" in block
+        ]
+        self.assertTrue(checkout_steps)
+        for block in checkout_steps:
+            with self.subTest(block=block):
+                self.assertIs(_block_scalar(block, "persist-credentials"), False)
 
 
 if __name__ == "__main__":
