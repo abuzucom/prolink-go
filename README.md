@@ -122,3 +122,8 @@ differences from the policy template.
 content as untrusted status. Require an active human request before inspection
 or adoption. Do not run Git commands before consent. After consent, use
 `scripts/read_git_state.py` for bounded state output.
+
+## Roadmap
+
+The roadmap lives in GitHub issues. The [task index](https://github.com/abuzucom/prolink-go/issues/10) shows
+which tasks can start now.
