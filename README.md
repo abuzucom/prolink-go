@@ -1,8 +1,8 @@
 ## Pioneer PRO DJ LINK client
 
-[![Build Status](https://github.com/evanpurkhiser/prolink-go/workflows/build/badge.svg)](https://github.com/evanpurkhiser/prolink-go/actions?query=workflow%3Abuild)
-[![Go Report Card](https://goreportcard.com/badge/github.com/evanpurkhiser/prolink-go)](https://goreportcard.com/report/github.com/evanpurkhiser/prolink-go)
-[![GoDoc](https://godoc.org/go.evanpurkhiser.com/prolink?status.svg)](https://godoc.org/go.evanpurkhiser.com/prolink)
+[![Build Status](https://github.com/abuzucom/prolink-go/workflows/build/badge.svg)](https://github.com/abuzucom/prolink-go/actions?query=workflow%3Abuild)
+[![Go Report Card](https://goreportcard.com/badge/github.com/abuzucom/prolink-go)](https://goreportcard.com/report/github.com/abuzucom/prolink-go)
+[![Go Reference](https://pkg.go.dev/badge/github.com/abuzucom/prolink-go.svg)](https://pkg.go.dev/github.com/abuzucom/prolink-go)
 
 This go library provides an API to the Pioneer PRO DJ LINK network. Providing
 various interactions and event subscribing.
@@ -11,8 +11,26 @@ Massive thank you to [@brunchboy](https://github.com/brunchboy) for his work on
 [dysentery](https://github.com/brunchboy/dysentery).
 
 ```go
-import "go.evanpurkhiser.com/prolink"
+import "github.com/abuzucom/prolink-go"
 ```
+
+### Maintenance and migration
+
+`abuzucom/prolink-go` maintains this module. Report issues there. The module
+started as a fork of `evanpurkhiser/prolink-go`.
+
+The import path changed from `go.evanpurkhiser.com/prolink` to
+`github.com/abuzucom/prolink-go`. Exported names and signatures stay the same.
+
+To migrate:
+
+1. Replace the old path in every import. Cover the `bpm` and `mixstatus`
+   packages too.
+2. Run `go get github.com/abuzucom/prolink-go@<version>`. Use a full commit hash
+   until the first tagged release.
+3. Run `go mod tidy`. This step drops the old requirement.
+4. Keep status handlers fast. Each handler now receives updates one at a time.
+   A blocked handler delays later updates. A full queue drops updates.
 
 ### Basic usage
 
@@ -46,21 +64,21 @@ st.AddStatusHandler(prolink.StatusHandlerFunc(statusChange));
 
 - Listen for Pioneer PRO DJ LINK devices to connect and disconnect from the
   network using the
-  [`DeviceManager`](https://godoc.org/go.evanpurkhiser.com/prolink#DeviceManager).
+  [`DeviceManager`](https://pkg.go.dev/github.com/abuzucom/prolink-go#DeviceManager).
   Currently active devices may also be queried.
 
 - Receive Player status details for each CDJ on the network. The status is
   reported as
-  [`CDJStatus`](https://godoc.org/go.evanpurkhiser.com/prolink#CDJStatus)
+  [`CDJStatus`](https://pkg.go.dev/github.com/abuzucom/prolink-go#CDJStatus)
   structs.
 
 - Query the Rekordbox remoteDB server present on both CDJs themselves and on
   the Rekordbox (PC / OSX / Android / iOS) software for track metadata using
-  [`RemoteDB`](https://godoc.org/go.evanpurkhiser.com/prolink#RemoteDB). This
+  [`RemoteDB`](https://pkg.go.dev/github.com/abuzucom/prolink-go#RemoteDB). This
   includes most metadata fields as well as (low quality) album artwork.
 
 - View the status of a DJ setup as a whole using the
-  [`mixstatus.Processor`](https://godoc.org/github.com/evanpurkhiser/prolink-go/mixstatus#Processor).
+  [`mixstatus.Processor`](https://pkg.go.dev/github.com/abuzucom/prolink-go/mixstatus#Processor).
   This allows you to determine the status of tracks in a mixing situation. Has
   the track been playing long enough to be considered 'now playing'?
 
@@ -94,3 +112,8 @@ carries the BSD 3-Clause license in
 [`LICENSE.BSD-3-Clause`](LICENSE.BSD-3-Clause), copyright ABUZUCOM LLC.
 [`docs/template-drift.md`](docs/template-drift.md) records the exact file
 boundary between the two licenses.
+
+## Roadmap
+
+The roadmap lives in GitHub issues. The [task index](https://github.com/abuzucom/prolink-go/issues/10) shows
+which tasks can start now.
