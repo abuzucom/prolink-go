@@ -1,9 +1,10 @@
+node_modules/
 .git/
-vendor/
+dist/
+.next/
 *.lock
 *.log
 coverage/
-coverage.out
 .env*
 !.env.example
 __pycache__/
@@ -16,3 +17,7 @@ __pycache__/
 .github/copilot-instructions.md
 GEMINI.md
 CONVENTIONS.md
+
+# Local entries
+vendor/
+coverage.out

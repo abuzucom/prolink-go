@@ -47,7 +47,4 @@
 
 #### Blocked
 
-- The `adopters/prolink-go.md` record belongs in `abuzucom/agents`. Only
-  anonymous read access exists for that repository from this environment.
-- **Needs:** Write access to `abuzucom/agents`, or a maintainer to add the
-  adopter record there.
+- None.

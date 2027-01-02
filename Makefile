@@ -1,32 +1,42 @@
-.PHONY: sync check lint test identity
+.PHONY: sync check lint test identity changelog
 
 # Overridable so a platform without this name can supply its own:
 #   make test PYTHON=py
 PYTHON ?= python3
 
-PROSE_FILES = AGENTS.md README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md \
-	docs/template-drift.md plan/HANDOFF.md \
-	.github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE.md
-
-# README.md carries inherited MIT prose in the original author's voice.
-# Voice and sentence checks stay off that file. See docs/template-drift.md.
-HEDGING_FILES = AGENTS.md CHANGELOG.md CONTRIBUTING.md SECURITY.md \
-	docs/template-drift.md plan/HANDOFF.md \
-	.github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE.md
+PROSE_FILES = AGENTS.md \
+	README.md \
+	CHANGELOG.md \
+	docs/template-drift.md \
+	docs/project-orientation.md \
+	docs/repository-guide.md \
+	docs/pr-security-review.md \
+	CONTRIBUTING.md \
+	SECURITY.md \
+	plan/HANDOFF.md \
+	.github/PULL_REQUEST_TEMPLATE.md \
+	.github/ISSUE_TEMPLATE.md \
+	plan/HANDOFF.md.example \
+	SECURITY.md.example \
+	CONTRIBUTING.md.example
 
 sync:
 	$(PYTHON) scripts/sync.py
 
 check:
 	$(PYTHON) scripts/sync.py --check
-	$(PYTHON) scripts/sync.py --check-shared
+
+changelog:
+	$(PYTHON) scripts/check_changelog.py
 
 lint:
 	$(PYTHON) scripts/lint_style.py
 	$(PYTHON) scripts/check_us_spelling.py $(PROSE_FILES)
 	$(PYTHON) scripts/check_english_only.py $(PROSE_FILES)
-	$(PYTHON) scripts/check_hedging.py $(HEDGING_FILES)
+	$(PYTHON) scripts/check_hedging.py $(PROSE_FILES)
+	$(PYTHON) scripts/check_anti_delegation.py $(PROSE_FILES)
 	$(PYTHON) scripts/check_conflict_markers.py
+	$(PYTHON) scripts/check_test_names.py --all
 
 test:
 	$(PYTHON) scripts/run_tests.py
