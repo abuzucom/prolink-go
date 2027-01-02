@@ -77,8 +77,36 @@ type deviceConnection struct {
 	txCount  uint32
 	timeout  time.Duration
 
+	// stateLock guards conn and closed. The connect goroutine, status handlers,
+	// and device listeners all reach both fields.
+	stateLock sync.Mutex
+	closed    bool
+
 	retryEvery time.Duration
 	disconnect chan bool
+}
+
+// currentConn returns the open socket, or nil while the device is not linked.
+func (dc *deviceConnection) currentConn() net.Conn {
+	dc.stateLock.Lock()
+	defer dc.stateLock.Unlock()
+
+	return dc.conn
+}
+
+// setConn stores a newly opened socket. A connection that closed during the
+// connect sequence rejects the socket.
+func (dc *deviceConnection) setConn(conn net.Conn) error {
+	dc.stateLock.Lock()
+	defer dc.stateLock.Unlock()
+
+	if dc.closed {
+		conn.Close()
+		return ErrDeviceNotLinked
+	}
+	dc.conn = conn
+
+	return nil
 }
 
 // connect attempts to open a TCP socket connection to the device. This will
@@ -111,7 +139,7 @@ func (dc *deviceConnection) connect() error {
 	io.CopyN(ioutil.Discard, conn, 5)
 
 	introPacket := &introducePacket{
-		deviceID: dc.remoteDB.deviceID,
+		deviceID: dc.remoteDB.requestingDeviceID(),
 	}
 
 	if _, err = conn.Write(introPacket.bytes()); err != nil {
@@ -122,9 +150,7 @@ func (dc *deviceConnection) connect() error {
 		return err
 	}
 
-	dc.conn = conn
-
-	return nil
+	return dc.setConn(conn)
 }
 
 func (dc *deviceConnection) tryConnect(ticker *time.Ticker) bool {
@@ -137,13 +163,12 @@ func (dc *deviceConnection) tryConnect(ticker *time.Ticker) bool {
 }
 
 func (dc *deviceConnection) ensureConnect() {
-	dc.disconnect = make(chan bool, 1)
 	ticker := time.NewTicker(dc.retryEvery)
 
 	// Attempt to immediately connect
 	dc.connect()
 
-	for dc.conn == nil && !dc.tryConnect(ticker) {
+	for dc.currentConn() == nil && !dc.tryConnect(ticker) {
 	}
 
 	ticker.Stop()
@@ -156,12 +181,16 @@ func (dc *deviceConnection) Open() {
 }
 
 // Close stops any attempts to connect to the device or closes any open socket
-// connections with the device.
+// connections with the device. Repeated calls have no effect.
 func (dc *deviceConnection) Close() {
-	if dc.disconnect != nil {
-		dc.disconnect <- true
-		close(dc.disconnect)
+	dc.stateLock.Lock()
+	defer dc.stateLock.Unlock()
+
+	if dc.closed {
+		return
 	}
+	dc.closed = true
+	close(dc.disconnect)
 
 	if dc.conn != nil {
 		dc.conn.Close()
@@ -172,15 +201,25 @@ func (dc *deviceConnection) Close() {
 // Read implements the Reader interface and will read from the device. This
 // updates the read deadline of the connection.
 func (dc *deviceConnection) Read(p []byte) (n int, err error) {
-	dc.conn.SetReadDeadline(time.Now().Add(dc.timeout))
-	return dc.conn.Read(p)
+	conn := dc.currentConn()
+	if conn == nil {
+		return 0, ErrDeviceNotLinked
+	}
+
+	conn.SetReadDeadline(time.Now().Add(dc.timeout))
+	return conn.Read(p)
 }
 
 // Write implements the Writer interface and will write to the device. This
 // updates the write deadline of the connection.
 func (dc *deviceConnection) Write(p []byte) (n int, err error) {
-	dc.conn.SetWriteDeadline(time.Now().Add(dc.timeout))
-	return dc.conn.Write(p)
+	conn := dc.currentConn()
+	if conn == nil {
+		return 0, ErrDeviceNotLinked
+	}
+
+	conn.SetWriteDeadline(time.Now().Add(dc.timeout))
+	return conn.Write(p)
 }
 
 // Track contains track information retrieved from the remote database.
@@ -256,45 +295,65 @@ func NewTrackKey(id int, slot, trackType string, deviceID int) *TrackKey {
 
 // RemoteDB provides an interface to talking to the remote database.
 type RemoteDB struct {
-	deviceID  DeviceID
-	conns     map[DeviceID]*deviceConnection
+	deviceID DeviceID
+	conns    map[DeviceID]*deviceConnection
+
+	// connsLock guards deviceID and conns.
 	connsLock *sync.Mutex
+}
+
+// connection returns the tracked connection for a device.
+func (rd *RemoteDB) connection(devID DeviceID) (*deviceConnection, bool) {
+	rd.connsLock.Lock()
+	defer rd.connsLock.Unlock()
+
+	devConn, ok := rd.conns[devID]
+
+	return devConn, ok
+}
+
+// requestingDeviceID returns the device ID that requests identify as.
+func (rd *RemoteDB) requestingDeviceID() DeviceID {
+	rd.connsLock.Lock()
+	defer rd.connsLock.Unlock()
+
+	return rd.deviceID
 }
 
 // IsLinked reports weather the DB server is available for the given device.
 func (rd *RemoteDB) IsLinked(devID DeviceID) bool {
-	devConn, ok := rd.conns[devID]
+	devConn, ok := rd.connection(devID)
 
-	return ok && devConn.conn != nil
+	return ok && devConn.currentConn() != nil
 }
 
 // GetTrack queries the remote db for track details given a track ID.
 func (rd *RemoteDB) GetTrack(q *TrackKey) (*Track, error) {
-	if !rd.IsLinked(q.DeviceID) {
+	devConn, ok := rd.connection(q.DeviceID)
+	if !ok || devConn.currentConn() == nil {
 		return nil, ErrDeviceNotLinked
 	}
 
-	track, err := rd.executeQuery(q)
+	track, err := rd.executeQuery(devConn, q)
 
 	// Refresh the connection if we EOF while querying the server
 	if err != nil && err == io.EOF {
 		Log.Warn("Got EOF while querying server. Reconnecting", "device", q.DeviceID)
-		rd.refreshConnection(rd.conns[q.DeviceID].device)
+		rd.refreshConnection(devConn.device)
 	}
 
 	return track, err
 }
 
-func (rd *RemoteDB) executeQuery(q *TrackKey) (*Track, error) {
+func (rd *RemoteDB) executeQuery(devConn *deviceConnection, q *TrackKey) (*Track, error) {
 	// Synchronize queries as not to disrupt the query flow. We could probably
 	// be a little more precise about where the locks are, but for now the
 	// entire query is "pretty fast", just lock the whole thing.
-	lock := rd.conns[q.DeviceID].lock
+	devConn.lock.Lock()
+	defer devConn.lock.Unlock()
 
-	lock.Lock()
-	defer lock.Unlock()
-
-	if _, ok := rd.conns[q.DeviceID]; !ok {
+	// A reconnect replaces the tracked connection while a query waits.
+	if current, ok := rd.connection(q.DeviceID); !ok || current != devConn {
 		return nil, fmt.Errorf("device disconnected during query")
 	}
 
@@ -331,14 +390,14 @@ func (rd *RemoteDB) queryTrackMetadata(q *TrackKey) (*Track, error) {
 	binary.BigEndian.PutUint32(trackID, q.TrackID)
 
 	getMetadata := &metadataRequestPacket{
-		deviceID:  rd.deviceID,
+		deviceID:  rd.requestingDeviceID(),
 		slot:      q.Slot,
 		trackType: q.Type,
 		trackID:   q.TrackID,
 	}
 
 	renderRequest := &renderRequestPacket{
-		deviceID:  rd.deviceID,
+		deviceID:  rd.requestingDeviceID(),
 		slot:      q.Slot,
 		trackType: q.Type,
 		offset:    0,
@@ -350,7 +409,11 @@ func (rd *RemoteDB) queryTrackMetadata(q *TrackKey) (*Track, error) {
 		return nil, err
 	}
 
-	q.artworkID = items[itemTypeTitle].artworkID
+	title := items[itemTypeTitle]
+	if title == nil {
+		return nil, fmt.Errorf("track metadata response has no title")
+	}
+	q.artworkID = title.artworkID
 
 	duration := time.Duration(items.getNum(itemTypeDuration)) * time.Second
 
@@ -375,7 +438,7 @@ func (rd *RemoteDB) queryTrackPath(q *TrackKey) (string, error) {
 	binary.BigEndian.PutUint32(trackID, q.TrackID)
 
 	trackInfoRequest := &trackInfoRequestPacket{
-		deviceID:  rd.deviceID,
+		deviceID:  rd.requestingDeviceID(),
 		slot:      q.Slot,
 		trackType: q.Type,
 		trackID:   q.TrackID,
@@ -383,7 +446,7 @@ func (rd *RemoteDB) queryTrackPath(q *TrackKey) (string, error) {
 
 	renderRequest := &renderRequestPacket{
 		renderType: renderSystem,
-		deviceID:   rd.deviceID,
+		deviceID:   rd.requestingDeviceID(),
 		slot:       q.Slot,
 		trackType:  q.Type,
 		offset:     0,
@@ -401,11 +464,16 @@ func (rd *RemoteDB) queryTrackPath(q *TrackKey) (string, error) {
 // getMenuItems is used to query a list of menu items. It returns a mapping of
 // the menu itemType byte to the menu item packet object.
 func (rd *RemoteDB) getMenuItems(devID DeviceID, p1, p2 messagePacket) (menuItems, error) {
+	devConn, ok := rd.connection(devID)
+	if !ok {
+		return nil, ErrDeviceNotLinked
+	}
+
 	if err := rd.sendMessage(devID, p1); err != nil {
 		return nil, err
 	}
 
-	resp, err := readMessagePacket(rd.conns[devID])
+	resp, err := readMessagePacket(devConn)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +499,7 @@ func (rd *RemoteDB) getMenuItems(devID DeviceID, p1, p2 messagePacket) (menuItem
 	items := map[byte]*menuItem{}
 
 	for i := 0; i < entryCount; i++ {
-		entry, err := readMessagePacket(rd.conns[devID])
+		entry, err := readMessagePacket(devConn)
 		if err != nil {
 			return nil, err
 		}
@@ -452,8 +520,13 @@ func (rd *RemoteDB) getMenuItems(devID DeviceID, p1, p2 messagePacket) (menuItem
 
 // getArtwork requests artwork of a specific ID from the remote database.
 func (rd *RemoteDB) getArtwork(q *TrackKey) ([]byte, error) {
+	devConn, ok := rd.connection(q.DeviceID)
+	if !ok {
+		return nil, ErrDeviceNotLinked
+	}
+
 	artworkRequest := &requestArtwork{
-		deviceID:  rd.deviceID,
+		deviceID:  rd.requestingDeviceID(),
 		slot:      q.Slot,
 		trackType: q.Type,
 		artworkID: q.artworkID,
@@ -463,7 +536,7 @@ func (rd *RemoteDB) getArtwork(q *TrackKey) ([]byte, error) {
 		return nil, err
 	}
 
-	resp, err := readMessagePacket(rd.conns[q.DeviceID])
+	resp, err := readMessagePacket(devConn)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +558,10 @@ func (rd *RemoteDB) getArtwork(q *TrackKey) ([]byte, error) {
 // sendMessage writes a message packet to the open connection and increments
 // the transaction counter.
 func (rd *RemoteDB) sendMessage(devID DeviceID, m messagePacket) error {
-	devConn := rd.conns[devID]
+	devConn, ok := rd.connection(devID)
+	if !ok {
+		return ErrDeviceNotLinked
+	}
 
 	Log.Debug("Sending packet", "packet", m)
 
@@ -514,6 +590,7 @@ func (rd *RemoteDB) openConnection(dev *Device) {
 		txCount:    1,
 		retryEvery: 5 * time.Second,
 		timeout:    5 * time.Second,
+		disconnect: make(chan bool, 1),
 	}
 
 	conn.Open()
@@ -526,16 +603,14 @@ func (rd *RemoteDB) openConnection(dev *Device) {
 
 // closeConnection closes the active connection for the specified device.
 func (rd *RemoteDB) closeConnection(dev *Device) {
-	if _, ok := rd.conns[dev.ID]; !ok {
-		return
-	}
-
-	rd.conns[dev.ID].Close()
-
 	rd.connsLock.Lock()
-	defer rd.connsLock.Unlock()
-
+	devConn, ok := rd.conns[dev.ID]
 	delete(rd.conns, dev.ID)
+	rd.connsLock.Unlock()
+
+	if ok {
+		devConn.Close()
+	}
 }
 
 // refreshConnection attempts to reconnect to the specified device.
@@ -547,6 +622,9 @@ func (rd *RemoteDB) refreshConnection(dev *Device) {
 // setRequestingDeviceID specifies what device ID the requests to the remote DB
 // servers should identify themselves as.
 func (rd *RemoteDB) setRequestingDeviceID(deviceID DeviceID) {
+	rd.connsLock.Lock()
+	defer rd.connsLock.Unlock()
+
 	rd.deviceID = deviceID
 }
 
@@ -559,7 +637,7 @@ func (rd *RemoteDB) activate(dm *DeviceManager) {
 		rd.openConnection(dev)
 	}
 
-	key := fmt.Sprintf("remotedb_%d", rd.deviceID)
+	key := fmt.Sprintf("remotedb_%d", rd.requestingDeviceID())
 
 	dm.OnDeviceAdded(key, DeviceListenerFunc(rd.openConnection))
 	dm.OnDeviceRemoved(key, DeviceListenerFunc(rd.closeConnection))
@@ -568,13 +646,20 @@ func (rd *RemoteDB) activate(dm *DeviceManager) {
 // deactivate closes any open remote DB connections and stops waiting to
 // connect to new devices that appear on the network.
 func (rd *RemoteDB) deactivate(dm *DeviceManager) {
-	key := fmt.Sprintf("remotedb_%d", rd.deviceID)
+	key := fmt.Sprintf("remotedb_%d", rd.requestingDeviceID())
 
 	dm.RemoveListener(key, DeviceListenerFunc(rd.openConnection))
 	dm.RemoveListener(key, DeviceListenerFunc(rd.closeConnection))
 
+	rd.connsLock.Lock()
+	devices := make([]*Device, 0, len(rd.conns))
 	for _, conn := range rd.conns {
-		rd.closeConnection(conn.device)
+		devices = append(devices, conn.device)
+	}
+	rd.connsLock.Unlock()
+
+	for _, device := range devices {
+		rd.closeConnection(device)
 	}
 }
 

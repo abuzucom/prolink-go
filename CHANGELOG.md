@@ -70,6 +70,12 @@ Public API stability starts at `1.0.0`.
   `golangci/golangci-lint-action` to full commit SHAs. Rule 9 forbids a tag or
   moving branch reference. Each pin names the commit its tag already pointed
   at. The workflow keeps its behavior.
+- `RemoteDB.GetTrack` returns an error for a metadata reply with no title. The
+  reply previously crashed the process.
+- Locks guard the remote database connection state. Concurrent link checks,
+  reconnects, and disconnects previously raced. A query on a closed connection
+  returns an error.
+- `.github/workflows/main.yml` runs the Go tests with the race detector.
 
 ## [1.0.0] (2026-07-14)
 
